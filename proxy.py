@@ -356,10 +356,13 @@ def _build_api_body(system_prompt: Optional[str], messages: list, model: str) ->
         else:
             del block["cache_control"]
 
-    # 3. Model, streaming, and disable extended thinking
+    # 3. Model, streaming, and no thinking. claude-sonnet-5-5 thinks by default when the field is absent and
+    # refuses {"type": "disabled"} with HTTP 400; {"type": "between_tools"} is its off switch (no thinking before
+    # the reply; no tools are sent here). The reply log line lists the content blocks, so a thinking block would
+    # show there.
     body["model"] = model
     body["stream"] = True
-    body.pop("thinking", None)
+    body["thinking"] = {"type": "between_tools"}
     return body
 
 
@@ -575,7 +578,8 @@ async def call_api_streaming_with_retry(system_prompt: Optional[str], messages: 
                 yield f"data: {json.dumps(stop_chunk)}\n\n"
                 yield "data: [DONE]\n\n"
 
-                logger.info(f"[{request_id}] <- {total_chars} chars ({elapsed:.1f}s, streamed, stop {stop_reason})")
+                logger.info(f"[{request_id}] <- {total_chars} chars ({elapsed:.1f}s, streamed, stop {stop_reason}, "
+                            f"blocks {block_types})")
                 return
         finally:
             if owns_session:
@@ -808,6 +812,8 @@ async def chat_completions(req: ChatRequest, request: Request):
         logger.info("Mapping legacy Sonnet 4.5 request to %s", DEFAULT_MODEL)
         model = DEFAULT_MODEL
     if model.startswith("chatgpt/"):
+        # Logged so it is visible that these use the ChatGPT subscription, never OpenRouter credits.
+        logger.info("-> ChatGPT subscription %s (%d msgs%s)", model, len(req.messages), ", stream" if req.stream else "")
         try:
             return await complete_chatgpt(chatgpt, auth.session, req, model)
         except (aiohttp.ClientError, asyncio.TimeoutError):
